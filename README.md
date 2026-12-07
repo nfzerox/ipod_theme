@@ -7,6 +7,9 @@ You can find pre-made themes from [NanoLib](http://nanolib.net) and [NanoVault](
 
 ### Latest updates
 
+### 12/07/2026
+•Update timezone data to tzdata 2026f and sync it in fat_patch.py
+
 ### 03/08/2026
 •MacOS Hotfix(Language packing issues) 
 

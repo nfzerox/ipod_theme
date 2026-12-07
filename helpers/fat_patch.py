@@ -7,6 +7,8 @@ import io
 import sys
 import os
 import re
+import hashlib
+import tempfile
 
 fat = PyFatFS.PyFatFS("./rsrc.bin", read_only=False)
 print(fat.listdir('/Resources/UI'))
@@ -16,6 +18,9 @@ print(fat.listdir('/Resources/DST'))
 FONT_BASE = "/Resources/Fonts/"
 IMAGE_BASE = "/Resources/UI/SilverImagesDB.LE.bin"
 TZDATA_BASE = "/Resources/DST/iPodTZData.dat"
+# Updated timezone table that lies next to this script (reference "etalon").
+# NOTE: must NOT be named iPodTZData.dat, that name is used for the export below.
+TZDATA_UPDATED = "./iPodTZData_updated.dat"
 
 sounds_list = [
     "Alarm.m4a",
@@ -85,6 +90,60 @@ def discover_langs_from_fat(fat):
         if m:
             langs.append(f"SilverDB.{m.group(1)}.LE")
     return langs
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def tzdata_looks_valid(path):
+    # Header: u2 file id, u4 total file size (little endian) - must match real size.
+    data = open(path, "rb").read()
+    return len(data) >= 6 and int.from_bytes(data[2:6], "little") == len(data)
+
+def sync_tzdata(fat, auto_yes=False):
+    """Unpack the tz table from the FAT image into a temp dir, compare it with the
+    updated table from the script folder and, if they differ, offer to replace it."""
+    if not os.path.exists(TZDATA_UPDATED):
+        print(f"{TZDATA_UPDATED} not found, skipping tzdata check")
+        return
+    if not tzdata_looks_valid(TZDATA_UPDATED):
+        print(f"{TZDATA_UPDATED} has an invalid header (size mismatch), refusing to use it")
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_tz = os.path.join(tmp, "iPodTZData.dat")
+        with fat.openbin(TZDATA_BASE, mode="rb") as b:
+            with open(tmp_tz, "wb") as out:
+                out.write(b.read())
+        same = file_sha256(tmp_tz) == file_sha256(TZDATA_UPDATED)
+        # temp dir (and the unpacked copy) is removed on leaving this block
+
+    if same:
+        print("TimeZoneData is already up to date")
+        return
+
+    print("TimeZoneData in rsrc.bin differs from " + TZDATA_UPDATED)
+    if auto_yes:
+        answer = "y"
+    else:
+        try:
+            answer = input("Replace it with the updated table? [y/N]: ").strip().lower()
+        except EOFError:
+            answer = "n"
+    if answer not in ("y", "yes"):
+        print("TimeZoneData left unchanged")
+        return
+
+    with open(TZDATA_UPDATED, "rb") as f:
+        new_data = f.read()
+    fat.remove(TZDATA_BASE)
+    with fat.openbin(TZDATA_BASE, mode="wb") as b:
+        b.write(new_data)
+    print("Replaced TimeZoneData")
+
 
 # --- Export SilverImagesDB ---
 with fat.openbin(IMAGE_BASE, mode="rb") as b:
@@ -186,5 +245,7 @@ for sound in sounds_list:
     else:
         print(f"No replacement for {sound}, keeping original")
 
+# --- Check / update TimeZoneData ---
+sync_tzdata(fat, auto_yes=("--yes" in sys.argv or "-y" in sys.argv))
+
 fat.close()
-            
